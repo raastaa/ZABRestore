@@ -31,7 +31,7 @@ for arch in arm64 x86_64; do
     -parse-as-library Sources/*.swift -o "$out/$arch"
 done
 xcrun lipo -create "$out/arm64" "$out/x86_64" -output "$app/Contents/MacOS/ZABRestore"
-xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/ZABRestore"
+xcrun lipo "$app/Contents/MacOS/ZABRestore" -verify_arch arm64 x86_64
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --strict --verbose=2 "$app"

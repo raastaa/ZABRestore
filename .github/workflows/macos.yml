@@ -39,8 +39,8 @@ jobs:
           app="$folder/ZAB Restore.app"
           codesign --verify --strict --all-architectures --verbose=2 "$app"
           executable="$app/Contents/MacOS/ZABRestore"
-          xcrun lipo -archs "$executable"
-          xcrun lipo -verify_arch arm64 x86_64 "$executable"
+          xcrun lipo "$executable" -archs
+          xcrun lipo "$executable" -verify_arch arm64 x86_64
           xcrun --sdk macosx swift Scripts/Smoke.swift "$executable"
       - name: Publish CI artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -56,9 +56,9 @@ jobs:
     needs: build
     if: >-
       github.repository == 'raastaa/ZABRestore' &&
-      github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
-      inputs.publish
+      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
+       (github.event_name == 'push' && endsWith(github.event.head_commit.message, '[release v0.1.0]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
