@@ -27,7 +27,7 @@ struct PackagesView: View {
                 HStack {
                     TextField("Поиск по имени или Bundle ID", text: $work.query).frame(maxWidth: 270)
                     Spacer()
-                    Text("В очереди · \(work.selected.count)").monospacedDigit()
+                    Text("Выбрано · \(work.selected.count)").monospacedDigit()
                     Button("Снять выбор") { work.clearSelection() }.disabled(work.selected.isEmpty)
                 }
                 ScrollView {
@@ -71,14 +71,15 @@ struct PackageRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Toggle("", isOn: Binding(get: { work.selected.contains(item.id) }, set: { _ in work.toggle(item) }))
-                .labelsHidden().toggleStyle(.checkbox).disabled(installed)
-                .accessibilityLabel("Добавить в очередь \(item.name)")
+                .labelsHidden().toggleStyle(.checkbox)
+                .accessibilityLabel("Выбрать \(item.name)")
+                .help(installed ? "Можно сохранить IPA в комплект. Повторная установка отключена." : "Выбрать IPA")
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(item.name).font(.headline).lineLimit(1)
                     Text(item.version).foregroundColor(.secondary).lineLimit(1)
                     Spacer()
-                    if installed { Text("Уже есть").foregroundColor(.accentSea) }
+                    if installed { Text("Уже есть · только в комплект").foregroundColor(.accentSea) }
                     else if let os = item.minimumOS { Text("iOS \(os)+").foregroundColor(.secondary) }
                     Text(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))
                         .font(.callout).monospacedDigit().foregroundColor(.secondary)

@@ -37,19 +37,36 @@ func runTransferChecks() throws {
     }
     var staged: URL?
     var live: [AppEntry] = []
-    let outcome = try Transfer.install(item, destination: phone, list: { _ in live }) { url, chosen in
+    let outcome = try Transfer.install(item, destination: phone, list: { _ in live }, send: { url, chosen in
         try require(chosen == phone && url != file, "Staging")
         staged = url
         live.append(desired)
-    }
+    })
     try require(outcome == .installed, "Verify new app")
     guard let staged else { throw Failure.unexpected("No copy made") }
     try require(!FileManager.default.fileExists(atPath: staged.path), "Remove temporary copy")
     var writes = 0
     let skip = try Transfer.install(item, destination: phone, list: { _ in live }, send: { _, _ in writes += 1 })
     try require(skip == .present && writes == 0, "No overwrite")
-    let stale = try Transfer.install(item, destination: phone, list: { _ in [] }, send: { _, _ in })
-    try require(stale == .notConfirmed, "Success must not be inferred from exit code")
+    var reads = 0
+    var submissions = 0
+    var delays = [TimeInterval]()
+    let delayed = try Transfer.install(item, destination: phone, list: { _ in
+        reads += 1
+        return reads == 4 ? [desired] : []
+    }, wait: { delays.append($0) }, send: { _, _ in submissions += 1 })
+    try require(delayed == .installed && submissions == 1 && delays == [1, 2], "Retry reads only")
+    reads = 0
+    let stale = try Transfer.install(item, destination: phone, list: { _ in reads += 1; return [] },
+                                     wait: { _ in }, send: { _, _ in submissions += 1 })
+    try require(stale == .notConfirmed && reads == 4 && submissions == 2, "Bounded check after send")
+    reads = 0
+    let disconnected = try Transfer.install(item, destination: phone, list: { _ in
+        reads += 1
+        if reads > 1 { throw Failure.unexpected("Device lost") }
+        return []
+    }, wait: { _ in }, send: { _, _ in submissions += 1 })
+    try require(disconnected == .notConfirmed && reads == 2 && submissions == 3, "Stop on disconnect")
     try reject("Inventory unavailable") {
         _ = try Transfer.install(item, destination: phone, list: { _ in throw Failure.unexpected("Device lost") },
                                  send: { _, _ in writes += 1 })

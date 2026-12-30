@@ -102,6 +102,7 @@ enum Transfer {
 
     static func install(_ item: LocalPackage, destination: Phone,
                         list: (Phone) throws -> [AppEntry] = Configurator.inventory,
+                        wait: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                         send: (URL, Phone) throws -> Void = Configurator.install) throws -> Outcome {
         func present() throws -> Bool {
             try list(destination).contains { $0.bundleID.caseInsensitiveCompare(item.bundleID) == .orderedSame }
@@ -109,7 +110,13 @@ enum Transfer {
         return try withCopy(item) { url in
             if try present() { return .present }
             try send(url, destination)
-            return (try? present()) == true ? .installed : .notConfirmed
+            // iOS may need time to register the app. Retry only the read, never the installation.
+            for delay in [0.0, 1.0, 2.0] {
+                if delay > 0 { wait(delay) }
+                guard let visible = try? present() else { return .notConfirmed }
+                if visible { return .installed }
+            }
+            return .notConfirmed
         }
     }
 }

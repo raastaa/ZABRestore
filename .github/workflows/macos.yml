@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -16,6 +16,20 @@ jobs:
           persist-credentials: false
       - name: Test and build both architectures
         run: bash Scripts/macos.sh
+      - name: Verify and launch the archived application
+        run: |
+          set -euo pipefail
+          folder="$(mktemp -d)"
+          trap 'rm -rf "$folder"' EXIT
+          archive="ZABRestore-$(cat VERSION)-macOS.zip"
+          (cd build && shasum -a 256 -c "$archive.sha256")
+          ditto -x -k "build/$archive" "$folder"
+          app="$folder/ZAB Restore.app"
+          codesign --verify --strict --all-architectures --verbose=2 "$app"
+          executable="$app/Contents/MacOS/ZABRestore"
+          xcrun lipo -archs "$executable"
+          xcrun lipo -verify_arch arm64 x86_64 "$executable"
+          xcrun --sdk macosx swift Scripts/Smoke.swift "$executable"
       - name: Publish CI artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -25,3 +39,44 @@ jobs:
             build/ZABRestore-*-macOS.zip.sha256
           if-no-files-found: error
           retention-days: 14
+
+  beta:
+    needs: build
+    if: >-
+      github.repository == 'raastaa/ZABRestore' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.head_commit.message == 'Publish ZAB Restore 0.1.0 public beta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ZABRestore-macOS
+          path: dist
+      - name: Verify checksum and publish the tested build
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=ZABRestore-0.1.0-macOS.zip
+          actual="$(sha256sum "$archive")"
+          test "$actual" = "$(cat "$archive.sha256")"
+          echo "$actual"
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          **Тестовая версия для Mac с Apple Silicon или Intel.** Скачай ZABRestore-0.1.0-macOS.zip. Внутри находится ZAB Restore.app.
+
+          - Сравнение списков приложений двух iPhone и сохранение личного комплекта IPA работают на Mac с macOS 13 и новее.
+          - Для USB нужен Apple Configurator. Версии 2.21 требуется macOS 15.7 или новее. Вход в аккаунт выполняется только в программе Apple. У ZAB Restore нет поля для пароля и отправки отчётов.
+          - Проверка на физическом iPhone ещё не проведена. Загрузка удалённых приложений не гарантирована. Утилита не извлекает IPA с iPhone и не переносит данные приложений.
+
+          Подпись локальная (ad hoc), без Developer ID и нотариального заверения Apple. Если macOS заблокирует запуск, оставь защиту включённой и собери программу из проверенных исходников командой `bash Build.command`.
+
+          [Инструкция](https://github.com/raastaa/ZABRestore/blob/v0.1.0/README.md) · [Приватность](https://github.com/raastaa/ZABRestore/blob/v0.1.0/PRIVACY.md) · [Проверки](https://github.com/raastaa/ZABRestore/blob/v0.1.0/TESTING.md)
+          NOTES
+          gh release create v0.1.0 "$archive" "$archive.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "ZAB Restore 0.1.0 · Первая бета для macOS" --notes-file "$RUNNER_TEMP/notes.md"
