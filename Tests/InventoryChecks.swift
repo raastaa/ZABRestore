@@ -54,38 +54,6 @@ func runInventoryChecks() throws {
     try plist(["Device Name": "Private Phone"]).write(to: info)
     try mustFail("Unrelated plist accepted") { _ = try Inventory.read(info) }
 
-    let output: [String: Any] = [
-        "Errors": ["0xF0": ["Message": "Ignore this device"], "0x00AC": [:]],
-        "0x00AC": ["installedApps": [
-            ["bundleIdentifier": "test.bank", "name": "Банк", "version": "1.22", "AppleID": testMail],
-            ["bundleID": "test.second", "displayName": "Second"],
-            ["CFBundleIdentifier": "test.second", "CFBundleVersion": "7"]
-        ], "UDID": testUDID] as [String: Any],
-        "0xB1": ["apps": ["test.other": ["CFBundleDisplayName": "Other"]]]
-    ]
-    let selection = try json(["Type": "CommandOutput", "Output": output] as [String: Any])
-    let apps = try Inventory.fromDevice(selection, ecid: "ac")
-    try check(apps.count == 2 && apps.contains(bank), "Wrong device or cfgutil records")
-    try check(apps.contains(AppEntry(name: "Second", bundleID: "test.second", version: "7")), "Merge missing version")
-    let other = try Inventory.fromDevice(selection, ecid: "0xB1")
-    try check(other.count == 1 && other.first?.name == "Other", "Alternate apps property")
-    try mustFail("Selected a different phone") { _ = try Inventory.fromDevice(selection, ecid: "0xC2") }
-    try mustFail("Accepted ambiguous device") {
-        let data = try json(["Output": ["0xA": ["apps": ["test.one"]], "0A": ["apps": ["test.two"]]]])
-        _ = try Inventory.fromDevice(data, ecid: "a")
-    }
-    try mustFail("Ignored Configurator error") {
-        let data = try json(["Output": ["Errors": ["0xA": "failed"], "0xA": ["apps": ["test.one"]]] as [String: Any]])
-        _ = try Inventory.fromDevice(data, ecid: "0xA")
-    }
-    try mustFail("Ignored device ECID mismatch") {
-        let data = try json(["Output": ["0xA": ["ECID": "0xB", "apps": ["test.one"]] as [String: Any]]])
-        _ = try Inventory.fromDevice(data, ecid: "0xA")
-    }
-    try mustFail("Ignored error type") {
-        let data = try json(["Type": "Error", "Message": "Fail", "Output": output] as [String: Any])
-        _ = try Inventory.fromDevice(data, ecid: "0xAC")
-    }
     let exported = try Inventory.export(backup + [bank])
     let text = String(decoding: exported, as: UTF8.self)
     try check(![testMail, testUDID, "Private Phone"].contains(where: { text.contains($0) }), "Private metadata leaked")

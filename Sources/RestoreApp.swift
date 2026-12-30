@@ -7,6 +7,12 @@ import Darwin
     @StateObject private var store = StoreSession()
 
     init() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--check-usb"]) {
+            do {
+                try DirectUSB.check()
+                Darwin.exit(0)
+            } catch { Darwin.exit(1) }
+        }
         if CommandLine.arguments.dropFirst().elementsEqual(["--check-store"]) {
             do {
                 let connection = try StoreProcess(testMode: true)
@@ -64,14 +70,16 @@ struct Desk: View {
                 HStack {
                     Text(work.page.rawValue).font(.system(size: 25, weight: .semibold))
                     Spacer()
-                    if work.page == .move || work.page == .ipa {
+                    if work.page == .move {
                         Button { work.scan() } label: {
                             Label(work.scanned ? "Обновить устройства" : "Найти iPhone", systemImage: "arrow.clockwise")
                         }
+                    }
+                    if work.page == .move || work.page == .ipa {
                         Button { work.pickPackages() } label: {
                             Label("Добавить IPA", systemImage: "plus")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                     }
                 }.controlSize(.large).padding(.bottom, 20).disabled(work.isBusy)
                 Group {
@@ -156,7 +164,7 @@ struct DeviceMenu: View {
     var body: some View {
         Menu("Выбрать") {
             ForEach(work.phones) { device in
-                Button("\(device.name) · \(device.model) · …\(device.id.suffix(4))") { work.read(device, as: slot) }
+                Button("\(device.name) · \(device.model) · …\(device.id.suffix(6))") { work.read(device, as: slot) }
             }
             Button("Найти iPhone по USB") { work.scan() }
             Divider()
@@ -179,7 +187,12 @@ struct PhoneCard: View {
                 DeviceMenu(slot: slot)
             }
             if let snap = snapshot {
-                Text(snap.title).font(.title3.bold()).lineLimit(1).truncationMode(.middle)
+                HStack {
+                    Text(snap.title).font(.title3.bold()).lineLimit(1).truncationMode(.middle)
+                    if let device = snap.phone {
+                        Text("…\(device.id.suffix(6))").font(.caption.monospaced()).foregroundColor(.secondary)
+                    }
+                }
                 HStack(spacing: 8) {
                     Text("Приложений · \(snap.apps.count)").foregroundColor(.secondary)
                     Spacer()
@@ -270,7 +283,7 @@ struct CompareView: View {
                            action: work.phones.isEmpty ? "Найти iPhone по USB" : "Открыть список из файла") {
                     if work.phones.isEmpty { work.scan() } else { work.load(.old) }
                 }
-                Text("Если IPA уже есть, добавь файлы и перейди в «Мои IPA». Для загрузки открой «Покупки Apple».")
+                Text("Установить по USB можно и без старого телефона. Открой «Мои IPA» для готовых файлов или «Покупки Apple» для загрузки.")
                     .foregroundColor(.secondary).font(.callout)
             }
         }

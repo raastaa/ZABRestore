@@ -43,19 +43,11 @@ RULES = {
     "другой способ запуска": r"\bNSWorkspace\b|\.(?:launchPath|launchApplication|openApplication)\b",
 }
 
-# Guard the only two process boundaries. A change here requires human review.
+# Guard the two helpers and the optional launch of the official Apple app.
 OPEN_APP = re.compile(
     r"try\s+Configurator\.appURL\(\)\s*}\)\s*\{\s*url\s+in\s+"
     r"(NSWorkspace\.shared\.openApplication\(at:\s*url,\s*configuration:\s*\.init\(\)\))"
 )
-RUN = re.compile(r"(?<![.\w])run\s*\(([^)]*)\)")
-EXPECTED = [
-    '["list"],seconds:15',
-    '["-e",ecid,"get","installedApps"],seconds:45',
-    '["-e",ecid,"install-app",url.path],seconds:240',
-]
-
-
 def line_at(text, match):
     return text.count("\n", 0, match.start()) + 1
 
@@ -91,24 +83,16 @@ def check_swift(name, text):
         if matched.group(1) not in MODULES:
             findings.append(f"{line_at(text, matched)} · проверь импорт модуля")
 
-    if name == "Configurator.swift":
-        compact = re.sub(r"\s+", "", text)
-        permitted = (
-            "letprocess=Process()",
-            'process.executableURL=tryappURL().appendingPathComponent("Contents/MacOS/cfgutil")',
-            'process.arguments=["--format","JSON"]+arguments',
-            "tryprocess.run()",
-            "SecStaticCodeCheckValidity(code,flags,rule)==errSecSuccess",
-            "validSignature(tool,requirement:signer)",
-        )
-        if not all(compact.count(fragment) == 1 for fragment in permitted):
-            findings.append("изменился запуск или контроль подписи Apple Configurator")
-        invocations = [re.sub(r"\s+", "", value) for value in RUN.findall(text)]
-        if sorted(v for v in invocations if not v.startswith("_arguments:")) != sorted(EXPECTED):
-            findings.append("изменился набор вызовов cfgutil")
-        # Allow only the declarations above, not an additional launcher.
-        text = re.sub(r"\blet\s+process\s*=\s*Process\(\)", "", text, count=1)
-        text = re.sub(r"process\.(?:executableURL|arguments)\s*=", "", text, count=2)
+    if name == "DirectUSB.swift":
+        for literal in ("let process = Process()", "process.executableURL = helper", "process.arguments = []",
+                        'root.appendingPathComponent("Contents/Helpers/ZABUSB")', "try PackageInspector.digest(helper) == expected",
+                        "SecStaticCodeCheckValidity(signature, flags, nil)", "process.standardError = FileHandle.nullDevice",
+                        "process.standardInput = input", "try process.run()", "try result.verified(for: request)"):
+            if text.count(literal) != 1:
+                findings.append("изменился запуск модуля USB")
+            text = text.replace(literal, "")
+    if name == "Configurator.swift" and ("validSignature(app, requirement:" not in text or "com.apple.configurator.ui" not in text):
+        findings.append("изменилась проверка подписи программы Apple")
     for matched in re.finditer(r"\bProcess\b|\.(?:executableURL|arguments)\s*=", text):
         findings.append(f"{line_at(text, matched)} · запуск дополнительного процесса")
     return findings
@@ -141,7 +125,8 @@ def main():
     errors = []
     for name in ("Configurator.swift", "Inventory.swift", "Transfer.swift", "PackageInspector.swift",
                  "Workspace.swift", "RestoreApp.swift", "LibraryViews.swift", "StoreProcess.swift",
-                 "StoreSession.swift", "PurchaseTransfer.swift", "PurchaseViews.swift", "PurchaseCatalog.swift"):
+                 "StoreSession.swift", "PurchaseTransfer.swift", "PurchaseViews.swift", "PurchaseCatalog.swift",
+                 "DirectUSB.swift", "USBProtocol.swift"):
         if sources / name not in swift:
             errors.append(f"нет обязательного файла Sources/{name}")
     for path in paths + configs:
@@ -160,6 +145,42 @@ def main():
             errors.extend(f"{label} · {issue}" for issue in issues)
         except (OSError, ValueError, plistlib.InvalidFileException):
             errors.append(f"{label} · файл не удалось проверить")
+    usb = ROOT / "USBHelper"
+    expected_files = {"MobileDevice.swift", "AFC.swift", "Installation.swift", "Main.swift"}
+    if usb.is_symlink() or {p.name for p in usb.glob("*.swift")} != expected_files:
+        errors.append("изменился набор файлов модуля USB")
+    else:
+        for source in usb.glob("*.swift"):
+            if source.is_symlink() or source.resolve() != source:
+                errors.append("ссылка в исходниках USB")
+                continue
+            text = source.read_text(encoding="utf8")
+            for reason in ("сетевой API", "внешняя ссылка", "учётные данные", "телеметрия или запись в журнал"):
+                allowed = text.replace("api.connect(device)", "") if source.name == "MobileDevice.swift" else text
+                if re.search(RULES[reason], allowed):
+                    errors.append(f"{source.name} · {reason}")
+            if re.search(r"\b(Process|UserDefaults|NSWorkspace|NSTask|SecItem|URLSession|execve|system|popen)\s*[(.]|cfgutil|Keychain|AMDevicePair\b", text):
+                errors.append(f"{source.name} · проверь изоляцию USB")
+            if source.name != "MobileDevice.swift" and re.search(r"dlopen|dlsym|unsafeBitCast", text):
+                errors.append("обнаружена сторонняя загрузка кода")
+        bridge = (usb / "MobileDevice.swift").read_text()
+        for literal in ('dlopen("/System/Library/PrivateFrameworks/MobileDevice.framework/MobileDevice", flags)',
+                        'dlopen("/Library/Apple/System/Library/PrivateFrameworks/MobileDevice.framework/MobileDevice", flags)',
+                        'interface(device) == 1', 'api.paired(device) == 1', 'api.validate(device) == 0',
+                        'canonical(serial) == id', 'name == "com.apple.afc" || name == "com.apple.mobile.installation_proxy"'):
+            if bridge.count(literal) != 1:
+                errors.append("проверь подключение по USB и выбор iPhone")
+        api = set(re.findall(r'required\("([^"]+)"\)', bridge))
+        if bridge.count("dlopen(") != 2 or bridge.count("dlsym(") != 1 or api != {
+            "AMDCreateDeviceList", "AMDeviceCopyDeviceIdentifier", "AMDeviceGetInterfaceType", "AMDeviceConnect",
+            "AMDeviceIsPaired", "AMDeviceValidatePairing", "AMDeviceStartSession", "AMDeviceCopyValue",
+            "AMDeviceStopSession", "AMDeviceDisconnect", "AMDeviceSecureStartService", "AMDServiceConnectionSend",
+            "AMDServiceConnectionReceive", "AMDServiceConnectionInvalidate"
+        }:
+            errors.append("изменились системные вызовы USB")
+        proxy = (usb / "Installation.swift").read_text()
+        if sorted(re.findall(r'"Command": "([^"]+)"', proxy)) != ["Browse", "Install", "Lookup"]:
+            errors.append("изменился список команд для iPhone")
     helper = ROOT / "PurchaseHelper"
     go_sources = {p.name for p in helper.glob("*.go") if not p.name.endswith("_test.go")}
     if go_sources != {"main.go", "network.go", "receipt.go"}:

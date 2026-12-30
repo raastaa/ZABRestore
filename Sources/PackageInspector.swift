@@ -14,7 +14,8 @@ struct LocalPackage: Identifiable, Hashable {
     let bytes: Int64
 }
 
-/// Reads only the main Info.plist from a classic ZIP. Metadata and SHA-256
+/// Inspects the main Info.plist. USB installation also forwards original Store records.
+/// Metadata and SHA-256
 /// identify the selected file. Neither verifies the developer's signature.
 enum PackageInspector {
     private static let maxDirectory = 32 * 1024 * 1024
@@ -76,7 +77,7 @@ enum PackageInspector {
         (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
     }
 
-    private static func validBundleID(_ id: String) -> Bool {
+    static func validBundleID(_ id: String) -> Bool {
         guard id.utf8.count <= 255, id.utf8.allSatisfy({ asciiAlphanumeric($0) || $0 == 45 || $0 == 46 })
         else { return false }
         let labels = id.split(separator: ".", omittingEmptySubsequences: false)
@@ -149,6 +150,12 @@ enum PackageInspector {
     // Every fixed-width field is read only after bounding its containing header.
     // All arithmetic uses 64-bit Int, including the 32-bit ZIP sizes.
     private static func mainEntry(_ file: Reader) throws -> Entry {
+        guard let entry = try selectedEntry(file, exact: nil) else { throw Failure.app }
+        return entry
+    }
+
+    // An exact match may be absent, but may never be a duplicate, alias or directory.
+    private static func selectedEntry(_ file: Reader, exact: String?) throws -> Entry? {
         guard file.size >= 22 else { throw Failure.archive }
         let tailOffset = max(0, file.size - 22 - 65535)
         let tail = try file.read(tailOffset, file.size - tailOffset)
@@ -186,14 +193,22 @@ enum PackageInspector {
                   !name.contains(0) else { throw Failure.archive }
             let parts = path.split(separator: "/")
             guard !parts.contains("."), !parts.contains("..") else { throw Failure.archive }
-            guard parts.count >= 2, parts[0].lowercased() == "payload", parts[1].lowercased().hasSuffix(".app")
-            else { continue }
-            guard parts[0] == "Payload", parts[1].hasSuffix(".app"), parts[1].count > 4 else { throw Failure.app }
-            let folder = String(parts[1])
-            if let root, !root.utf8.elementsEqual(folder.utf8) { throw Failure.app }
-            root = folder
-            guard parts.count == 3, parts[2].lowercased() == "info.plist" else { continue }
-            guard parts[2] == "Info.plist", !path.hasSuffix("/"), found == nil else { throw Failure.app }
+            let fallback: String
+            if let exact {
+                guard path.caseInsensitiveCompare(exact) == .orderedSame else { continue }
+                guard path.utf8.elementsEqual(exact.utf8), found == nil else { throw Failure.archive }
+                fallback = ""
+            } else {
+                guard parts.count >= 2, parts[0].lowercased() == "payload", parts[1].lowercased().hasSuffix(".app")
+                else { continue }
+                guard parts[0] == "Payload", parts[1].hasSuffix(".app"), parts[1].count > 4 else { throw Failure.app }
+                let folder = String(parts[1])
+                if let root, !root.utf8.elementsEqual(folder.utf8) { throw Failure.app }
+                root = folder
+                guard parts.count == 3, parts[2].lowercased() == "info.plist" else { continue }
+                guard parts[2] == "Info.plist", !path.hasSuffix("/"), found == nil else { throw Failure.app }
+                fallback = String(folder.dropLast(4))
+            }
             let mode = directory.zip16(p + 40) & 0xf000
             let method = directory.zip16(p + 10)
             let packed = directory.zip32(p + 20)
@@ -202,14 +217,39 @@ enum PackageInspector {
                   flags & ~0x080e == 0, method == 0 || method == 8,
                   (1...maxPlist).contains(packed), (1...maxPlist).contains(unpacked)
             else { throw Failure.unsupported }
-            found = Entry(offset: offset, name: name, fallbackName: String(folder.dropLast(4)),
+            found = Entry(offset: offset, name: name, fallbackName: fallback,
                           flags: flags, method: method, crc: directory.zip32(p + 16),
                           packed: packed, unpacked: unpacked, end: start)
         }
         guard cursor == size else { throw Failure.archive }
-        guard var selected = found else { throw Failure.app }
+        guard var selected = found else { return nil }
         if let next = offsets.lazy.filter({ $0 > selected.offset }).min() { selected.end = next }
         return selected
+    }
+
+    // Keep both records opaque. iOS, not this computer, validates the license.
+    // Never extract a path supplied by an archive to the filesystem.
+    static func installationOptions(_ url: URL, expected: String) throws -> [String: Any] {
+        try withFile(url) { file in
+            let entry = try mainEntry(file)
+            let data = try readPlist(entry, in: file)
+            guard let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  let bundle = info["CFBundleIdentifier"] as? String, validBundleID(bundle), bundle == expected,
+                  let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty,
+                  executable.utf8.count <= 255, executable != ".", executable != "..",
+                  !executable.contains("/"), !executable.contains("\\"), !executable.utf8.contains(0) else {
+                throw Failure.metadata
+            }
+            var options: [String: Any] = ["CFBundleIdentifier": bundle]
+            let record = "Payload/" + entry.fallbackName + ".app/SC_Info/" + executable + ".sinf"
+            if let license = try selectedEntry(file, exact: record) {
+                options["ApplicationSINF"] = try readPlist(license, in: file)
+            }
+            if let meta = try selectedEntry(file, exact: "iTunesMetadata.plist") {
+                options["iTunesMetadata"] = try readPlist(meta, in: file)
+            }
+            return options
+        }
     }
 
     private static func readPlist(_ entry: Entry, in file: Reader) throws -> Data {

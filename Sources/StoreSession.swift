@@ -127,8 +127,9 @@ enum PurchasePhase { case idle, preparing, login, code, ready, closed }
         if selected.remove(item.id) == nil && selected.count < 20 { selected.insert(item.id) }
     }
 
-    func download(_ work: Workspace) {
-        guard phase == .ready, !busy, !work.isBusy, let connection = client else { return }
+    func download(_ work: Workspace, installOn target: Phone? = nil) {
+        guard phase == .ready, !busy, !work.isBusy, work.pending == nil, let connection = client,
+              target == nil || target == work.new?.phone else { return }
         let batch = purchases.filter { selected.contains($0.id) && !downloaded.contains($0.id) }
         guard (1...20).contains(batch.count) else { return }
         let panel = NSOpenPanel()
@@ -138,7 +139,8 @@ enum PurchasePhase { case idle, preparing, login, code, ready, closed }
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.resolvesAliases = false
-        guard panel.runModal() == .OK, let parent = panel.url, client === connection, !busy else { return }
+        guard panel.runModal() == .OK, let parent = panel.url, client === connection, !busy, !work.isBusy,
+              work.pending == nil, target == nil || target == work.new?.phone else { return }
         let folder = parent.appendingPathComponent("ZAB-IPA-" + UUID().uuidString.prefix(8), isDirectory: true)
         do {
             let v = try parent.resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey, .isSymbolicLinkKey])
@@ -152,7 +154,7 @@ enum PurchasePhase { case idle, preparing, login, code, ready, closed }
         busy = true
         records = []
         Task {
-            var saved = 0
+            var saved = [LocalPackage]()
             for (i, item) in batch.enumerated() {
                 guard client === connection, let data = frame(["op": "download", "id": item.id]) else { return }
                 status = "Загрузка \(i + 1) из \(batch.count) · \(item.name)"
@@ -179,7 +181,7 @@ enum PurchasePhase { case idle, preparing, login, code, ready, closed }
                     downloaded.insert(item.id)
                     selected.remove(item.id)
                     records.append("\(item.name) · сохранено · \(package.url.lastPathComponent)")
-                    saved += 1
+                    saved.append(package)
                 } catch {
                     guard client === connection else { return }
                     importing = nil
@@ -190,8 +192,11 @@ enum PurchasePhase { case idle, preparing, login, code, ready, closed }
             guard client === connection else { return }
             busy = false
             expire(890)
-            let result = saved > 0 ? "Папка \(folder.lastPathComponent). Файлы добавлены в «Мои IPA»." : ""
-            status = "Сохранено \(saved) из \(batch.count). " + result + (saved < batch.count ? " Подробнее в журнале." : "")
+            let result = saved.isEmpty ? "" : "Папка \(folder.lastPathComponent). Файлы добавлены в «Мои IPA»."
+            status = "Сохранено \(saved.count) из \(batch.count). " + result + (saved.count < batch.count ? " Подробнее в журнале." : "")
+            if let target, !saved.isEmpty {
+                work.reviewDownloads(saved, requested: batch.count, on: target)
+            }
         }
     }
 

@@ -4,8 +4,8 @@ import Foundation
     static func main() throws {
         try runInventoryChecks()
         print("OK • inventory")
-        try runConfiguratorChecks()
-        print("OK • cfgutil responses")
+        try runUSBChecks()
+        print("OK • USB targeting, transfer and installation")
         try runPackageChecks()
         print("OK • package inspection")
         try runPurchaseCatalogChecks()

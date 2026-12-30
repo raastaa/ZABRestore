@@ -15,7 +15,7 @@ func runTransferChecks() throws {
     try Data("abc".utf8).write(to: file)
     let hash = try PackageInspector.digest(file)
     try require(hash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "Digest")
-    let phone = Phone(id: "0xABC", name: "Test", model: "iPhone")
+    let phone = Phone(id: "00008030-00123456789ABCDE", name: "Test", model: "iPhone")
     let item = LocalPackage(url: file, name: "Demo", bundleID: "org.demo.app", version: "1",
                             minimumOS: nil, sha256: hash, bytes: 3)
     let sameTitle = AppEntry(name: "Demo", bundleID: "org.demo.other", version: "3")
@@ -34,6 +34,22 @@ func runTransferChecks() throws {
     try reject("Existing app") {
         let exists = Snapshot(title: "Test", apps: [desired], phone: phone)
         _ = try Batch(source: nil, target: exists, packages: [item])
+    }
+    let automatic = try Batch.downloads(source: nil, target: target, saved: [item], requested: 2)
+    try require(automatic.packages == [item] && automatic.failedCount == 1 && automatic.skipCount == 0, "Automatic queue")
+    let second = LocalPackage(url: file, name: "Two", bundleID: "org.demo.two", version: "1",
+                              minimumOS: nil, sha256: hash, bytes: 3)
+    let already = Snapshot(title: "Test", apps: [desired], phone: phone)
+    try reject("All already installed") { _ = try Batch.downloads(source: nil, target: already, saved: [item], requested: 1) }
+    try reject("Duplicate downloads") { _ = try Batch.downloads(source: nil, target: target, saved: [item, item], requested: 2) }
+    try reject("No USB device") { _ = try Batch.downloads(source: nil, target: source, saved: [item], requested: 1) }
+    let duplicates = try Batch.downloads(source: nil, target: target, saved: [item, second, item], requested: 4)
+    try require(duplicates.packages == [second] && duplicates.failedCount == 1 && duplicates.skipCount == 2, "Skip ambiguous versions")
+    let existing = try Batch.downloads(source: nil, target: already, saved: [item, second], requested: 2)
+    try require(existing.packages == [second] && existing.skipCount == 1, "Exclude existing app")
+    try reject("Same USB phone with a different identifier case") {
+        let upper = Phone(id: phone.id.lowercased(), name: "Other name", model: phone.model)
+        _ = try Batch.downloads(source: Snapshot(title: "old", apps: [], phone: upper), target: target, saved: [item], requested: 1)
     }
     var staged: URL?
     var live: [AppEntry] = []

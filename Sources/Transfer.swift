@@ -6,6 +6,13 @@ struct RestoreError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+extension Phone {
+    func sameDevice(as other: Phone?) -> Bool {
+        guard let other else { return false }
+        return id.caseInsensitiveCompare(other.id) == .orderedSame
+    }
+}
+
 struct Snapshot {
     let title: String
     let apps: [AppEntry]
@@ -47,12 +54,38 @@ struct Difference {
 struct Batch {
     let destination: Phone
     let packages: [LocalPackage]
+    private(set) var failedCount = 0
+    private(set) var skipCount = 0
+
+    // The combined action must never inherit another selection from the library.
+    // If two downloads declare the same bundle, leave both for manual review.
+    static func downloads(source: Snapshot?, target: Snapshot?, saved: [LocalPackage], requested: Int) throws -> Batch {
+        guard (1...20).contains(requested), !saved.isEmpty, saved.count <= requested else {
+            throw RestoreError("Нет проверенных загрузок для установки. Открой журнал в «Покупках Apple».")
+        }
+        guard let target, target.phone != nil else {
+            throw RestoreError("Подключи и выбери iPhone по USB. Файлы уже добавлены в «Мои IPA».")
+        }
+        let installed = target.index
+        let groups = Dictionary(grouping: saved) { $0.bundleID.lowercased() }
+        let eligible = saved.filter { item in
+            let key = item.bundleID.lowercased()
+            return installed[key] == nil && groups[key]?.count == 1
+        }
+        guard !eligible.isEmpty else {
+            throw RestoreError("Сохранено \(saved.count) из \(requested). Для каждого загруженного приложения уже есть версия на iPhone или несколько IPA с одинаковым Bundle ID. Проверь файлы в «Мои IPA».")
+        }
+        var batch = try Batch(source: source, target: target, packages: eligible)
+        batch.failedCount = requested - saved.count
+        batch.skipCount = saved.count - eligible.count
+        return batch
+    }
 
     init(source: Snapshot?, target: Snapshot?, packages: [LocalPackage]) throws {
         guard let target, let device = target.phone else {
-            throw RestoreError("Для установки выбери подключённый iPhone в поле «Новый».")
+            throw RestoreError("Подключи iPhone к Mac кабелем и выбери его для установки.")
         }
-        guard source?.phone?.id != device.id else {
+        guard !device.sameDevice(as: source?.phone) else {
             throw RestoreError("Для установки выбери другой iPhone.")
         }
         guard !packages.isEmpty, packages.count <= 50 else {
@@ -74,7 +107,7 @@ struct Batch {
     }
 }
 
-// Only a private, verified copy is ever handed to cfgutil. No account data is read here.
+// Only a private, verified IPA copy enters the USB transport. No Store session is passed.
 enum Transfer {
     static func withCopy<T>(_ item: LocalPackage, perform: (URL) throws -> T) throws -> T {
         let fm = FileManager.default
@@ -101,15 +134,19 @@ enum Transfer {
     }
 
     static func install(_ item: LocalPackage, destination: Phone,
-                        list: (Phone) throws -> [AppEntry] = Configurator.inventory,
+                        list: (Phone) throws -> [AppEntry] = DirectUSB.inventory,
                         wait: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-                        send: (URL, Phone) throws -> Void = Configurator.install) throws -> Outcome {
+                        send: ((URL, Phone) throws -> Void)? = nil) throws -> Outcome {
         func present() throws -> Bool {
             try list(destination).contains { $0.bundleID.caseInsensitiveCompare(item.bundleID) == .orderedSame }
         }
         return try withCopy(item) { url in
             if try present() { return .present }
-            try send(url, destination)
+            if let send {
+                try send(url, destination)
+            } else {
+                try DirectUSB.install(url, on: destination, expected: item)
+            }
             // iOS may need time to register the app. Retry only the read, never the installation.
             for delay in [0.0, 1.0, 2.0] {
                 if delay > 0 { wait(delay) }

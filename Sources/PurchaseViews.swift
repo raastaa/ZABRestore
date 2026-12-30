@@ -24,6 +24,7 @@ struct PurchasesView: View {
                 }
                 .labelsHidden().pickerStyle(.segmented).controlSize(.large)
                 .frame(maxWidth: 500)
+                .disabled(store.busy)
                 Spacer(minLength: 0)
                 if store.active || store.busy {
                     Button(store.busy ? "Остановить" : "Завершить сеанс") {
@@ -82,8 +83,8 @@ struct PurchasesView: View {
                      "ZAB Restore запустит отдельный процесс с неофициальной библиотекой ipatool. В первый раз он может долго загружать компоненты с серверов Apple и pythonhosted.org.")
                 note("key", "Временный сеанс",
                      "Ты вводишь данные в ZAB Restore. Модуль ipatool передаёт их Apple. Пароль и код не записываются на диск. Кнопка завершения сеанса останавливает модуль и очищает сеанс.")
-                note("folder", "Сохранение на Mac",
-                     "Файлы появятся в «Мои IPA». В них могут быть сведения об аккаунте. Храни их в личной папке. Установку на iPhone ты запускаешь отдельно.")
+                note("cable.connector", "Сохранение на Mac и установка по USB",
+                     "Файлы появятся в «Мои IPA». Они могут содержать данные аккаунта. Для установки выбери iPhone по кабелю и подтверди очередь после загрузки. Apple Configurator не требуется.")
                 HStack(spacing: 14) {
                     Button(store.phase == .preparing ? "Идёт подготовка…" : "Подготовить вход") { store.start() }
                         .buttonStyle(.borderedProminent)
@@ -230,7 +231,7 @@ struct PurchasesView: View {
 
     private func purchaseRow(_ item: StorePurchase, installed: Bool, wanted: Bool) -> some View {
         let checked = store.selected.contains(item.id)
-        let blocked = store.busy || (!checked && store.selected.count >= 20)
+        let blocked = store.busy || store.downloaded.contains(item.id) || (!checked && store.selected.count >= 20)
         return HStack(spacing: 12) {
             Toggle(isOn: Binding(get: { store.selected.contains(item.id) }, set: { newValue in
                 guard !store.busy, newValue != store.selected.contains(item.id),
@@ -272,7 +273,9 @@ struct PurchasesView: View {
     }
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let unavailable = store.busy || work.isBusy || store.selected.isEmpty || store.selected.count > 20
+        return VStack(alignment: .leading, spacing: 9) {
+            USBTargetBar().disabled(store.busy)
             HStack(spacing: 12) {
                 Text("Выбрано \(store.selected.count) из 20").monospacedDigit().font(.headline)
                 if !store.selected.isEmpty {
@@ -289,12 +292,21 @@ struct PurchasesView: View {
                 if !store.downloaded.isEmpty {
                     Button("Мои IPA") { work.navigate(.ipa) }.disabled(store.busy)
                 }
+            }
+            HStack(spacing: 10) {
+                Text("В IPA могут быть данные аккаунта. Храни файлы в личной папке.")
+                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
                 Button("Скачать IPA…") { store.download(work) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.busy || work.isBusy || store.selected.isEmpty || store.selected.count > 20)
+                    .disabled(unavailable)
+                    .help("Сохранить на Mac без установки")
+                Button("Скачать и установить…") {
+                    if let device = work.new?.phone { store.download(work, installOn: device) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(unavailable || work.new?.phone == nil)
+                .help("Выбери iPhone. После загрузки проверь файлы и подтверди установку по USB.")
             }.controlSize(.large)
-            Text("Выбери личную папку. В IPA могут быть данные аккаунта. Установка на iPhone запускается отдельно.")
-                .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 

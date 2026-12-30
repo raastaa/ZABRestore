@@ -21,7 +21,7 @@ out="$(mktemp -d -t zab-restore)"
 trap 'rm -rf "$out"' EXIT
 export MACOSX_DEPLOYMENT_TARGET=13.0
 echo "Проверяю импорт, сравнение, обработку IPA и очередь…"
-xcrun --sdk macosx swiftc -swift-version 5 Sources/{Inventory,Configurator,PackageInspector,Transfer,PurchaseCatalog,PurchaseTransfer}.swift Tests/*.swift -o "$out/check"
+xcrun --sdk macosx swiftc -swift-version 5 Sources/{Inventory,Configurator,PackageInspector,Transfer,PurchaseCatalog,PurchaseTransfer,USBProtocol,DirectUSB}.swift USBHelper/{AFC,Installation}.swift Tests/*.swift -o "$out/check"
 "$out/check"
 echo "Собираю приложение…"
 xcrun --sdk macosx swiftc -swift-version 5 -typecheck -parse-as-library Sources/*.swift
@@ -29,6 +29,20 @@ app="$out/ZAB Restore.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Helpers"
+echo "Собираю и проверяю встроенный USB-модуль…"
+usb="$app/Contents/Helpers/ZABUSB"
+for arch in arm64 x86_64; do
+  xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx13.0" -O -whole-module-optimization \
+    -parse-as-library Sources/{Inventory,PackageInspector,USBProtocol}.swift USBHelper/*.swift -o "$out/usb-$arch"
+done
+xcrun lipo -create "$out/usb-arm64" "$out/usb-x86_64" -output "$usb"
+xcrun lipo "$usb" -verify_arch arm64 x86_64
+codesign --force --sign - --options runtime --timestamp=none --identifier io.github.raastaa.ZABRestore.usb "$usb"
+codesign --verify --strict --all-architectures "$usb"
+digest="$(shasum -a 256 "$usb" | cut -d ' ' -f1)"
+plutil -insert ZABUSBSHA256 -string "$digest" "$app/Contents/Info.plist"
+echo '{"action":"check"}' | "$usb" | python3 -c 'import json,sys; result=json.load(sys.stdin); assert result=={"action":"check"}, result'
+echo "OK • MobileDevice symbols"
 helper="$app/Contents/Helpers/ZABPurchases"
 echo "Проверяю модуль загрузки покупок…"
 (

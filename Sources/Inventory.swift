@@ -1,7 +1,7 @@
 import Foundation
 
 /// Only these three fields may leave the parser. Do not retain raw backup records.
-struct AppEntry: Hashable, Identifiable {
+struct AppEntry: Hashable, Identifiable, Codable, Sendable {
     var id: String { bundleID }
     let name: String
     let bundleID: String
@@ -16,7 +16,7 @@ enum Inventory {
     private static let metadataLimit = 2 * 1_024 * 1_024
 
     private enum Failure: LocalizedError {
-        case inaccessible, format, oversized, device, entries
+        case inaccessible, format, oversized, entries
 
         var errorDescription: String? {
             switch self {
@@ -26,8 +26,6 @@ enum Inventory {
                 return "Не удалось разобрать список. Выбери Info.plist из резервной копии Finder или JSON со списком приложений."
             case .oversized:
                 return "Список слишком большой. Допустимо до 10 000 записей, 96 МиБ для plist и 16 МиБ для JSON."
-            case .device:
-                return "Apple Configurator не вернул список для выбранного iPhone. Разблокируй его и проверь подключение."
             case .entries:
                 return "Не удалось распознать идентификаторы приложений в списке."
             }
@@ -81,50 +79,6 @@ enum Inventory {
         return try index.result()
     }
 
-    static func fromDevice(_ data: Data, ecid: String) throws -> [AppEntry] {
-        guard data.count <= jsonLimit else { throw Failure.oversized }
-        guard let target = canonicalECID(ecid),
-              let parsed = try? JSONSerialization.jsonObject(with: data),
-              let root = parsed as? Fields, (root["Type"] as? String ?? "CommandOutput") == "CommandOutput",
-              let output = root["Output"] as? Fields else { throw Failure.device }
-        for value in [root["Errors"], output["Errors"]] {
-            guard let errors = value as? Fields else {
-                if hasError(value) { throw Failure.device }
-                continue
-            }
-            for (key, error) in errors where canonicalECID(key) == target || key == "Message" {
-                if hasError(error) { throw Failure.device }
-            }
-        }
-        let keys = output.keys.filter { canonicalECID($0) == target }
-        guard keys.count == 1, let key = keys.first, let device = output[key] as? Fields,
-              !hasError(device["Errors"]), !hasError(device["Error"]),
-              !hasError(root["Error"]), !hasError(output["Error"]) else {
-            throw Failure.device
-        }
-        if let reported = device["ECID"] as? String, canonicalECID(reported) != target {
-            throw Failure.device
-        }
-        var index = Index()
-        let list = device["installedApps"] ?? device["apps"]
-        if let rows = list as? [Any] {
-            try index.addList(rows)
-        } else if let records = list as? Fields {
-            try index.addMap(records, backup: false)
-        } else {
-            throw Failure.device
-        }
-        return try index.result()
-    }
-
-    private static func hasError(_ value: Any?) -> Bool {
-        guard let value, !(value is NSNull) else { return false }
-        if let map = value as? Fields { return !map.isEmpty }
-        if let list = value as? [Any] { return !list.isEmpty }
-        if let text = value as? String { return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        return true
-    }
-
     static func export(_ apps: [AppEntry]) throws -> Data {
         guard apps.count <= maxRows else { throw Failure.oversized }
         var index = Index()
@@ -137,15 +91,6 @@ enum Inventory {
         let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
         guard data.count <= jsonLimit else { throw Failure.oversized }
         return data
-    }
-
-    private static func canonicalECID(_ input: String) -> UInt64? {
-        guard !input.isEmpty, input.utf8.count <= 18 else { return nil }
-        let text = input.lowercased()
-        let digits = text.hasPrefix("0x") ? String(text.dropFirst(2)) : text
-        guard (1...16).contains(digits.utf8.count), digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
-              let value = UInt64(digits, radix: 16), value > 0 else { return nil }
-        return value
     }
 
     private static func plist(_ data: Data) -> Fields? {

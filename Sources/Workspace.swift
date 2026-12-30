@@ -70,13 +70,19 @@ struct Notice: Identifiable {
     }
 
     func scan() {
+        guard !isBusy, pending == nil else { return }
+        let previous = new
+        // A failed or empty rescan must not leave an old destination active.
+        if let device = previous?.phone {
+            new = Snapshot(title: device.name + " · отключён", apps: previous?.apps ?? [], phone: nil)
+        }
         phones = []
         scanned = false
-        work("Ищу устройства по USB…", operation: { try Configurator.devices() }) { list in
+        work("Ищу устройства по USB…", operation: { try DirectUSB.devices() }) { list in
             self.scanned = true
             self.phones = list
-            if let device = self.new?.phone, !list.contains(where: { $0.id == device.id }) {
-                self.new = Snapshot(title: device.name + " · отключён", apps: self.new?.apps ?? [], phone: nil)
+            if let device = previous?.phone, list.contains(device) {
+                self.new = previous
             }
             if list.isEmpty {
                 self.notice = Notice(title: "Нет подключённых устройств", message: "Подключи iPhone кабелем с передачей данных, разблокируй его и подтверди доверие к своему Mac. Затем повтори поиск.")
@@ -85,12 +91,21 @@ struct Notice: Identifiable {
     }
 
     func read(_ device: Phone, as slot: Slot) {
-        if (slot == .new ? old : new)?.phone?.id == device.id {
+        guard !isBusy, pending == nil, phones.contains(device) else { return }
+        if device.sameDevice(as: (slot == .new ? old : new)?.phone) {
             notice = Notice(title: "Этот iPhone уже выбран", message: "Для сравнения нужны два разных устройства. Можно подключать их по очереди.")
             return
         }
-        work("Читаю список приложений…", operation: { try Configurator.inventory(device) }) { items in
-            self.set(Snapshot(title: device.name, apps: items, phone: device), as: slot)
+        // Do not fall back to an earlier phone when reading a new target fails.
+        if slot == .new { new = nil }
+        work("Читаю список приложений по USB…", operation: { try DirectUSB.inventory(device) }) { items in
+            let snapshot = Snapshot(title: device.name, apps: items, phone: device)
+            if slot == .new && self.page != .move {
+                self.new = snapshot
+                self.report = []
+            } else {
+                self.set(snapshot, as: slot)
+            }
         }
     }
 
@@ -168,7 +183,7 @@ struct Notice: Identifiable {
     }
 
     func acceptPurchase(_ item: LocalPackage) {
-        // A download never selects an IPA for installation.
+        // Library imports never start an installation on their own.
         packages.removeAll { $0.id == item.id }
         selected.remove(item.id)
         packages.append(item)
@@ -204,13 +219,46 @@ struct Notice: Identifiable {
     }
 
     func prepare() {
+        guard !isBusy, pending == nil else { return }
         do { pending = try Batch(source: old, target: new, packages: chosen) }
         catch { show(error, "Проверь выбор") }
     }
 
+    // Called only after the user opted in before downloading. No automatic
+    // switch to a newly connected phone. Review the current batch once.
+    func reviewDownloads(_ saved: [LocalPackage], requested: Int, on device: Phone) {
+        guard !isBusy, pending == nil, !saved.isEmpty else { return }
+        navigate(.ipa)
+        selected = []
+        report = []
+        guard new?.phone == device, saved.allSatisfy({ packages.contains($0) }) else {
+            notice = Notice(title: "Выбор изменился", message: "Проверь iPhone и файлы в «Мои IPA». Установка не началась.")
+            return
+        }
+        new = nil
+        work("Проверяю выбранный iPhone перед установкой…", operation: {
+            try DirectUSB.inventory(device)
+        }) { items in
+            let target = Snapshot(title: device.name, apps: items, phone: device)
+            self.new = target
+            do {
+                let batch = try Batch.downloads(source: self.old, target: target, saved: saved, requested: requested)
+                self.selected = Set(batch.packages.map(\.id))
+                self.pending = batch
+            } catch {
+                self.show(error, "Установка не началась")
+            }
+        }
+    }
+
     func run(_ batch: Batch) {
+        guard pending?.destination == batch.destination, pending?.packages == batch.packages else { return }
         pending = nil
-        guard !isBusy, new?.phone == batch.destination, batch.packages == chosen else { return }
+        guard !isBusy, new?.phone == batch.destination, batch.packages == chosen,
+              !batch.destination.sameDevice(as: old?.phone) else {
+            notice = Notice(title: "Очередь изменилась", message: "Проверь iPhone и выбери IPA заново.")
+            return
+        }
         report = []
         installing = true
         stopping = false
@@ -220,7 +268,7 @@ struct Notice: Identifiable {
             var unconfirmed = false
             for (i, item) in batch.packages.enumerated() {
                 if stopping { report.append("Очередь остановлена."); break }
-                busy = "\(i + 1) из \(batch.packages.count) · \(item.name)"
+                busy = "Установка по USB · \(i + 1) из \(batch.packages.count) · \(item.name)"
                 do {
                     let result = try await Task.detached(priority: .userInitiated) {
                         try Transfer.install(item, destination: batch.destination)
@@ -244,7 +292,7 @@ struct Notice: Identifiable {
             }
             busy = "Обновляю список…"
             let device = batch.destination
-            if let list = try? await Task.detached(operation: { try Configurator.inventory(device) }).value {
+            if let list = try? await Task.detached(operation: { try DirectUSB.inventory(device) }).value {
                 new = Snapshot(title: device.name, apps: list, phone: device)
             } else {
                 new = nil

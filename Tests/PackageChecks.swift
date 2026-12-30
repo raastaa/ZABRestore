@@ -49,6 +49,40 @@ func runPackageChecks() throws {
     AAAAAAAAAAAAgAHKAQAAaVR1bmVzTWV0YWRhdGEucGxpc3RQSwUGAAAAAAMAAwDiAAAAEQIAAAcAZml4dHVyZQ==
     """, options: .ignoreUnknownCharacters)!
 
+    // Opaque test bytes, with distinct executable and folder names.
+    let purchase = Data(base64Encoded: """
+    UEsDBBQAAAAIAAAAIQCzsWjrZgAAAIgAAAAbAAAAUGF5bG9hZC9NYWluLmFwcC9JbmZvLnBsaXN0SyrIySwuMTC4zMjEzMLKFi8g5Ozm
+    VJqXkpPqWpGaXFqSmJSTiiTomZKaV5KZlplaFC/ADxMMSy0qzszPC/UvyUgtis0vStdLSc3N1ytJLS4JNObgV7H0DoxnAANGRgjNwM6A
+    ChIBUEsDBBQAAAAIAAAAIQA90gyGCwAAAAkAAAAjAAAAUGF5bG9hZC9NYWluLmFwcC9TQ19JbmZvL090aGVyLnNpbmZLy6woKS1K1TUE
+    AFBLAwQUAAAACAAAACEAh4MFHwsAAAAJAAAAFAAAAGlUdW5lc01ldGFkYXRhLnBsaXN0S8usKCktStU1AgBQSwECFAMUAAAACAAAACEA
+    s7Fo62YAAACIAAAAGwAAAAAAAAAAAAAAgAEAAAAAUGF5bG9hZC9NYWluLmFwcC9JbmZvLnBsaXN0UEsBAhQDFAAAAAgAAAAhAD3SDIYL
+    AAAACQAAACMAAAAAAAAAAAAAAIABnwAAAFBheWxvYWQvTWFpbi5hcHAvU0NfSW5mby9PdGhlci5zaW5mUEsBAhQDFAAAAAgAAAAhAIeD
+    BR8LAAAACQAAABQAAAAAAAAAAAAAAIAB6wAAAGlUdW5lc01ldGFkYXRhLnBsaXN0UEsFBgAAAAADAAMA3AAAACgBAAAAAA==
+    """, options: .ignoreUnknownCharacters)!
+    try purchase.write(to: file)
+    let options = try PackageInspector.installationOptions(file, expected: "org.demo.test")
+    try check(options["ApplicationSINF"] as? Data == Data("fixture-1".utf8) &&
+              options["iTunesMetadata"] as? Data == Data("fixture-2".utf8), "Forward original Store records")
+    try check(try Data(contentsOf: file) == purchase, "IPA modified")
+    func rejectOptions(_ expected: String) throws {
+        do { _ = try PackageInspector.installationOptions(file, expected: expected) } catch { return }
+        throw PackageCheckFailure(description: "Invalid USB records accepted")
+    }
+    try rejectOptions("org.demo.wrong")
+    let ambiguous = Data(base64Encoded: """
+    UEsDBBQAAAAIAAAAIQCzsWjrZgAAAIgAAAAbAAAAUGF5bG9hZC9NYWluLmFwcC9JbmZvLnBsaXN0SyrIySwuMTC4zMjEzMLKFi8g5Ozm
+    VJqXkpPqWpGaXFqSmJSTiiTomZKaV5KZlplaFC/ADxMMSy0qzszPC/UvyUgtis0vStdLSc3N1ytJLS4JNObgV7H0DoxnAANGRgjNwM6A
+    ChIBUEsDBBQAAAAIAAAAIQA90gyGCwAAAAkAAAAjAAAAUGF5bG9hZC9NYWluLmFwcC9TQ19JbmZvL090aGVyLnNpbmZLy6woKS1K1TUE
+    AFBLAwQUAAAACAAAACEAh4MFHwsAAAAJAAAAFAAAAGlUdW5lc01ldGFkYXRhLnBsaXN0S8usKCktStU1AgBQSwMEFAAAAAgAAAAhAGUN
+    P00HAAAABQAAABQAAABpdHVuZXNtZXRhZGF0YS5wbGlzdEutKClKBABQSwECFAMUAAAACAAAACEAs7Fo62YAAACIAAAAGwAAAAAAAAAA
+    AAAAgAEAAAAAUGF5bG9hZC9NYWluLmFwcC9JbmZvLnBsaXN0UEsBAhQDFAAAAAgAAAAhAD3SDIYLAAAACQAAACMAAAAAAAAAAAAAAIAB
+    nwAAAFBheWxvYWQvTWFpbi5hcHAvU0NfSW5mby9PdGhlci5zaW5mUEsBAhQDFAAAAAgAAAAhAIeDBR8LAAAACQAAABQAAAAAAAAAAAAA
+    AIAB6wAAAGlUdW5lc01ldGFkYXRhLnBsaXN0UEsBAhQDFAAAAAgAAAAhAGUNP00HAAAABQAAABQAAAAAAAAAAAAAAIABKAEAAGl0dW5l
+    c21ldGFkYXRhLnBsaXN0UEsFBgAAAAAEAAQAHgEAAGEBAAAAAA==
+    """, options: .ignoreUnknownCharacters)!
+    try ambiguous.write(to: file)
+    try rejectOptions("org.demo.test")
+
     try stored.write(to: file)
     let a = try PackageInspector.inspect(file)
     try check(a.id == file.path && a.url == file && a.name == "Bundle", "Stored / fallback name")
