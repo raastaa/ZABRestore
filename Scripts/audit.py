@@ -65,6 +65,24 @@ def check_swift(name, text):
     findings = []
     if name == "Workspace.swift":
         text = OPEN_APP.sub(lambda m: m.group(0).replace(m.group(1), ""), text)
+    if name == "PurchaseViews.swift":
+        for literal in ('SecureField("6 цифр", text: $code)', 'SecureField("Пароль аккаунта Apple", text: $password)',
+                        '@State private var password = ""', 'case account, secretEntry, code'):
+            if text.count(literal) != 1:
+                findings.append("проверь временные поля входа")
+            text = text.replace(literal, "")
+    if name == "StoreProcess.swift":
+        for literal in ("private let worker = Process()", "worker.executableURL = binary", 'worker.arguments = testMode ? ["--self-test"] : []',
+                        'root.appendingPathComponent("Contents/Helpers/ZABPurchases")',
+                        "try PackageInspector.digest(binary) == expected", "SecStaticCodeCheckValidity(code, flags, nil)",
+                        "worker.standardInput = input", "worker.standardError = FileHandle.nullDevice", "try worker.run()"):
+            if text.count(literal) != 1:
+                findings.append("изменился запуск модуля покупок")
+            text = text.replace(literal, "")
+        text = text.replace("does not read Keychain or speak HTTP", "")
+    if name in {"StoreSession.swift", "PurchaseViews.swift", "StoreProcess.swift"}:
+        if re.search(r"UserDefaults|@AppStorage|@SceneStorage|NSPasteboard|NSUbiquitous|NSKeyedArchiver|write\(to:|\.environment\[", text):
+            findings.append("обнаружен канал сохранения данных входа")
     text = STORE.sub('""', text)
     for reason, pattern in RULES.items():
         for matched in re.finditer(pattern, text):
@@ -122,7 +140,8 @@ def main():
                      set(ROOT.glob("Resources/*.entitlements")) | set(ROOT.glob("Resources/Info.plist")))
     errors = []
     for name in ("Configurator.swift", "Inventory.swift", "Transfer.swift", "PackageInspector.swift",
-                 "Workspace.swift", "RestoreApp.swift", "LibraryViews.swift"):
+                 "Workspace.swift", "RestoreApp.swift", "LibraryViews.swift", "StoreProcess.swift",
+                 "StoreSession.swift", "PurchaseTransfer.swift", "PurchaseViews.swift", "PurchaseCatalog.swift"):
         if sources / name not in swift:
             errors.append(f"нет обязательного файла Sources/{name}")
     for path in paths + configs:
@@ -141,6 +160,20 @@ def main():
             errors.extend(f"{label} · {issue}" for issue in issues)
         except (OSError, ValueError, plistlib.InvalidFileException):
             errors.append(f"{label} · файл не удалось проверить")
+    helper = ROOT / "PurchaseHelper"
+    go_sources = {p.name for p in helper.glob("*.go") if not p.name.endswith("_test.go")}
+    if go_sources != {"main.go", "network.go", "receipt.go"}:
+        errors.append("изменился набор файлов модуля покупок")
+    client = (helper / "main.go").read_text(encoding="utf8")
+    network = (helper / "network.go").read_text(encoding="utf8")
+    for literal in ('if k == "account"', "clear(v)", 'logged.Account.Password = ""', "transientCookies{jar}",
+                    "s.owned[id]", "s.store.OwnedApps(", "s.store.Download(", "restrictNetwork()"):
+        if literal not in client:
+            errors.append("проверь обработку покупок")
+    if re.search(r'\.Purchase\(|\.AccountInfo\(|(os|ioutil)\.WriteFile|os\.Setenv|\b(log|fmt)\.\w+|os/exec|keychain\.New|persistent-cookiejar|InsecureSkipVerify', client+network):
+        errors.append("проверь запись секретов, сеть и автоматические покупки")
+    if network.count("https://files.pythonhosted.org/") != 2 or "t.Proxy = appleOnly" not in network:
+        errors.append("проверь сетевую политику")
     print(f"Проверено файлов Swift — {len(swift)}, файлов конфигурации — {len(configs)}.")
     for message in errors:
         print(message, file=sys.stderr)

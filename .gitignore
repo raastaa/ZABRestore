@@ -17,3 +17,5 @@ build/
 *.json
 !Samples/old.json
 !Samples/new.json
+
+__pycache__/

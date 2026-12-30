@@ -1,5 +1,5 @@
 // A short-lived client for the signed-in owner's iPhone purchases.
-// No command line credentials, saved account, CLI keyring, web server or log.
+// No command line credentials, saved account, CLI keyring, web server or logging
 package main
 
 import (

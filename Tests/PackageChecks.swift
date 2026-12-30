@@ -56,6 +56,22 @@ func runPackageChecks() throws {
     try check(a.bytes == Int64(stored.count), "Package size")
     try check(a.sha256 == "f0a899a6cf6c85cded20726c12adb92d4088cdde1cf8b9fd8d5971b4ba74c05e", "Stored SHA-256")
 
+    let imports = folder.appendingPathComponent("downloads")
+    try fm.createDirectory(at: imports, withIntermediateDirectories: false)
+    let incoming = folder.appendingPathComponent("6812868768.ipa")
+    let mismatch = StorePurchase(id: 6812868768, name: "Demo", bundleID: "org.example.wrong", version: "44")
+    try stored.write(to: incoming)
+    do {
+        _ = try PurchaseTransfer.receive(mismatch, from: folder, into: imports)
+        throw PackageCheckFailure(description: "Unexpected purchase imported")
+    } catch is RestoreError {}
+    try check(!fm.fileExists(atPath: incoming.path), "Remove rejected download")
+    try stored.write(to: incoming)
+    let match = StorePurchase(id: 6812868768, name: "Demo", bundleID: a.bundleID, version: "44")
+    let imported = try PurchaseTransfer.receive(match, from: folder, into: imports)
+    try check(imported.sha256 == a.sha256 && !fm.fileExists(atPath: incoming.path), "Save verified purchase")
+    try check(try PackageInspector.inspect(imported.url).bundleID == a.bundleID, "Reimport purchase")
+
     try deflated.write(to: file)
     let b = try PackageInspector.inspect(file)
     try check(b.name == "Тест" && b.version == "4.0.1" && b.minimumOS == "15.0", "DEFLATE / data descriptor / XML")

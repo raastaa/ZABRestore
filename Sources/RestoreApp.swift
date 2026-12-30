@@ -1,12 +1,27 @@
 import SwiftUI
 import AppKit
+import Darwin
 
 @main struct RestoreApp: App {
     @StateObject private var work = Workspace()
+    @StateObject private var store = StoreSession()
+
+    init() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--check-store"]) {
+            do {
+                let connection = try StoreProcess(testMode: true)
+                let reply = try connection.exchange(nil)
+                connection.close()
+                Darwin.exit(reply.kind == "offline" ? 0 : 1)
+            } catch { Darwin.exit(1) }
+        }
+    }
 
     var body: some Scene {
         Window("ZAB Restore", id: "main") {
-            Desk().environmentObject(work)
+            Desk().environmentObject(work).environmentObject(store)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.stop() }
+                .onDisappear { store.stop() }
                 .frame(minWidth: 960, minHeight: 650)
                 .tint(Color.accentSea)
         }
@@ -15,9 +30,9 @@ import AppKit
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Добавить IPA…") { work.navigate(.ipa); work.pickPackages() }
-                    .keyboardShortcut("o").disabled(work.isBusy || work.pending != nil)
+                    .keyboardShortcut("o").disabled(work.isBusy || store.busy || work.pending != nil)
                 Button("Найти iPhone") { work.scan() }
-                    .keyboardShortcut("r").disabled(work.isBusy || work.pending != nil)
+                    .keyboardShortcut("r").disabled(work.isBusy || store.busy || work.pending != nil)
             }
         }
     }
@@ -39,6 +54,7 @@ extension View {
 }
 
 struct Desk: View {
+    @EnvironmentObject var store: StoreSession
     @EnvironmentObject var work: Workspace
     @State private var confirmClear = false
     var body: some View {
@@ -89,7 +105,7 @@ struct Desk: View {
             if let batch = work.pending { Review(batch: batch) }
         }
         .confirmationDialog("Очистить списки и очередь?", isPresented: $confirmClear) {
-            Button("Очистить сеанс", role: .destructive) { work.reset() }
+            Button("Очистить сеанс", role: .destructive) { store.stop(); work.reset() }
         } message: { Text("Файлы на диске и приложения на iPhone сохранятся.") }
     }
 
@@ -119,13 +135,13 @@ struct Desk: View {
                     .background(work.page == value ? Color.white.opacity(0.13) : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).disabled(store.busy && value != .shop)
                     .foregroundColor(work.page == value ? .mintLight : .white.opacity(0.85))
             }
             Spacer()
             VStack(alignment: .leading, spacing: 10) {
-                Label("Локальный сеанс", systemImage: "lock.fill").foregroundColor(.mintLight).font(.headline)
-                Text("Без входа в ZAB и отправки отчётов.").font(.callout).foregroundColor(.white.opacity(0.75))
+                Label(store.active ? "Сеанс покупок" : "Локальный сеанс", systemImage: "lock.fill").foregroundColor(.mintLight).font(.headline)
+                Text(store.active ? "Заверши сеанс после загрузки." : "Без входа в ZAB и отправки отчётов.").font(.callout).foregroundColor(.white.opacity(0.75))
                 Button { confirmClear = true } label: { Text("Очистить сеанс").underline() }.buttonStyle(.plain)
             }.padding(10)
         }
@@ -254,7 +270,7 @@ struct CompareView: View {
                            action: work.phones.isEmpty ? "Найти iPhone по USB" : "Открыть список из файла") {
                     if work.phones.isEmpty { work.scan() } else { work.load(.old) }
                 }
-                Text("Если IPA уже есть, добавь файлы и перейди в «Мои IPA». Покупки доступны через Apple Configurator.")
+                Text("Если IPA уже есть, добавь файлы и перейди в «Мои IPA». Для загрузки открой «Покупки Apple».")
                     .foregroundColor(.secondary).font(.callout)
             }
         }

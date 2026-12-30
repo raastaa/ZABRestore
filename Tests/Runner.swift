@@ -8,6 +8,8 @@ import Foundation
         print("OK • cfgutil responses")
         try runPackageChecks()
         print("OK • package inspection")
+        try runPurchaseCatalogChecks()
+        print("OK • purchase catalog")
         try runTransferChecks()
         print("OK • migration and installation policy")
     }

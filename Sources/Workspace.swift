@@ -167,6 +167,13 @@ struct Notice: Identifiable {
         }
     }
 
+    func acceptPurchase(_ item: LocalPackage) {
+        // A download never selects an IPA for installation.
+        packages.removeAll { $0.id == item.id }
+        selected.remove(item.id)
+        packages.append(item)
+    }
+
     func toggle(_ item: LocalPackage) {
         if selected.remove(item.id) != nil { return }
         for other in packages where item.bundleID.caseInsensitiveCompare(other.bundleID) == .orderedSame {
