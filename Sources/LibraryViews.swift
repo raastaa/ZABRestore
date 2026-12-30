@@ -1,0 +1,208 @@
+import SwiftUI
+
+struct PackagesView: View {
+    @EnvironmentObject var work: Workspace
+    var body: some View {
+        let shown = work.packages.filter { Difference.search(work.query, $0.name, $0.bundleID) }
+        let present = work.new?.index ?? [:]
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "iphone.gen3").foregroundColor(.accentSea)
+                VStack(alignment: .leading) {
+                    Text(work.new?.phone?.name ?? "Новый iPhone не выбран").font(.headline)
+                    if let device = work.new?.phone {
+                        Text("\(device.model) · …\(device.id.suffix(4))").font(.callout).foregroundColor(.secondary)
+                    } else {
+                        Text("Для установки выбери телефон по USB").foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                DeviceMenu(slot: .new)
+            }.surface(13)
+            if work.packages.isEmpty {
+                QuietPanel(icon: "archivebox", title: "Добавь свои файлы IPA",
+                           message: "Можно выбрать несколько файлов. ZAB Restore прочитает название, версию, Bundle ID и минимальную iOS. При установке ещё раз проверит SHA-256.",
+                           action: "Выбрать файлы…") { work.pickPackages() }
+            } else {
+                HStack {
+                    TextField("Поиск по имени или Bundle ID", text: $work.query).frame(maxWidth: 270)
+                    Spacer()
+                    Text("В очереди · \(work.selected.count)").monospacedDigit()
+                    Button("Снять выбор") { work.clearSelection() }.disabled(work.selected.isEmpty)
+                }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(shown) { item in
+                            PackageRow(item: item, installed: present[item.bundleID.lowercased()] != nil)
+                            Divider()
+                        }
+                        if shown.isEmpty { Text("Совпадений нет").foregroundColor(.secondary).padding() }
+                    }
+                }.surface(10)
+            }
+            if !work.report.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(work.report.enumerated()), id: \.offset) { _, row in
+                            Text(row).font(.callout)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 70).surface(8)
+            }
+            HStack {
+                Text("Совпадение SHA-256 подтверждает неизменность файла. Издателя оно не проверяет.")
+                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Сохранить комплект…") { work.savePackages() }
+                    .disabled(work.selected.isEmpty)
+                Button("Проверить очередь") { work.prepare() }
+                    .controlSize(.large).buttonStyle(.borderedProminent)
+                    .disabled(work.selected.isEmpty || work.new?.phone == nil)
+            }
+        }
+    }
+}
+
+struct PackageRow: View {
+    @EnvironmentObject var work: Workspace
+    let item: LocalPackage
+    let installed: Bool
+    @State private var detail = false
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Toggle("", isOn: Binding(get: { work.selected.contains(item.id) }, set: { _ in work.toggle(item) }))
+                .labelsHidden().toggleStyle(.checkbox).disabled(installed)
+                .accessibilityLabel("Добавить в очередь \(item.name)")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(item.name).font(.headline).lineLimit(1)
+                    Text(item.version).foregroundColor(.secondary).lineLimit(1)
+                    Spacer()
+                    if installed { Text("Уже есть").foregroundColor(.accentSea) }
+                    else if let os = item.minimumOS { Text("iOS \(os)+").foregroundColor(.secondary) }
+                    Text(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))
+                        .font(.callout).monospacedDigit().foregroundColor(.secondary)
+                }
+                Text(item.bundleID).font(.caption.monospaced()).foregroundColor(.secondary).textSelection(.enabled)
+                if detail {
+                    Text(item.url.lastPathComponent).font(.callout).lineLimit(2)
+                    Text("SHA-256  " + item.sha256).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+            Button { detail.toggle() } label: { Image(systemName: "info.circle") }.help("Показать файл и SHA-256")
+            Button { work.remove(item) } label: { Image(systemName: "xmark") }.help("Убрать из сеанса, оставить на диске")
+        }.padding(.horizontal, 6).padding(.vertical, 11)
+    }
+}
+
+struct Review: View {
+    @EnvironmentObject var work: Workspace
+    let batch: Batch
+    @State private var acknowledged = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Подтверди установку").font(.title.bold())
+            Label("\(batch.destination.name) · \(batch.destination.model) · …\(batch.destination.id.suffix(4))",
+                  systemImage: "iphone.gen3").font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(batch.packages) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(item.name)  ·  \(item.version)").font(.headline)
+                            Text(item.bundleID).foregroundColor(.secondary)
+                            Text("SHA-256  " + item.sha256).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        Divider()
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 235).surface(12)
+            Text("После подтверждения Apple Configurator получит временные копии IPA. Если iPhone отклонит установку, очередь остановится. Уже установленные приложения останутся на телефоне.")
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Я проверил устройство и доверяю источнику этих IPA", isOn: $acknowledged)
+            HStack {
+                Button("Отмена") { work.pending = nil }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Установить · \(batch.packages.count)") { work.run(batch) }
+                    .disabled(!acknowledged).buttonStyle(.borderedProminent)
+            }.controlSize(.large)
+        }.padding(26).frame(width: 585)
+    }
+}
+
+struct PurchasesView: View {
+    @EnvironmentObject var work: Workspace
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 15) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Вход только у Apple", systemImage: "apple.logo").font(.title2.bold())
+                    Text("Покупки откроются в отдельной программе Apple Configurator. ZAB Restore не получает пароль, проверочный код и список покупок. Имена из списка ниже нужно найти там вручную.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Открыть Apple Configurator") { work.openApple() }
+                            .buttonStyle(.borderedProminent)
+                        Link("В Mac App Store ↗", destination: URL(string: "https://apps.apple.com/app/id1037126344")!)
+                    }.controlSize(.large)
+                }.frame(maxWidth: .infinity, alignment: .leading).surface()
+                if !work.shoppingList.isEmpty {
+                    HStack {
+                        Text("Что искать · \(work.shoppingList.count)").font(.headline)
+                        Spacer()
+                        Button("Сохранить список…") { work.export(work.shoppingList, name: "purchases") }
+                    }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(work.shoppingList) { entry in
+                                HStack {
+                                    Text(entry.name).font(.headline)
+                                    Spacer()
+                                    Text(entry.bundleID).font(.caption.monospaced()).foregroundColor(.secondary)
+                                }.textSelection(.enabled)
+                            }
+                        }
+                    }.frame(maxHeight: 165).surface(12)
+                }
+                VStack(alignment: .leading, spacing: 18) {
+                    step(1, "Подключи новый iPhone", "Открой Configurator на своём Mac и выбери нужный iPhone. Для установки не используй Prepare или Erase.")
+                    step(2, "Account → Sign In", "Войди в тот аккаунт, с которого получал приложение. Он должен использоваться для покупок на iPhone.")
+                    step(3, "Actions → Add → Apps", "Найди нужные названия, выбери приложения и нажми Add Apps. Если программа исчезла из покупок, Apple может не предоставить её повторно.")
+                    step(4, "Проверь результат", "Вернись в «Сравнение» и повторно выбери новый iPhone, чтобы перечитать список. Открой нужные приложения на телефоне до сброса старого.")
+                }.frame(maxWidth: .infinity, alignment: .leading).surface()
+            }
+        }
+    }
+
+    private func step(_ n: Int, _ name: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(n)").font(.headline).foregroundColor(.accentSea)
+                .frame(width: 26, height: 26).background(Color.accentSea.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 5) {
+                Text(name).font(.headline)
+                Text(text).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+struct SafetyView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                info("hand.raised.fill", "Твои данные", "Здесь нет поля для Apple ID, телеметрии, фонового обновления или сервера разработчика. Списки остаются в памяти до очистки сеанса или завершения программы. Вход в покупки проходит отдельно у Apple.")
+                info("internaldrive", "Файлы на Mac", "Список можно сохранить вручную. Для сравнения достаточно файла Info.plist из копии Finder. Не публикуй его. Для установки создаётся временная копия одного IPA. После операции она удаляется. При аварийном закрытии копия может остаться.")
+                info("cable.connector", "Работа с телефоном", "Apple Configurator из папки «Программы» читает список приложений и ставит выбранные пакеты. ZAB Restore не запрашивает резервную копию, доступ к фото или сообщениям. Подтверждай доверие только на своём Mac.")
+                info("network", "Подключения к сети", "При открытии магазина, входе в аккаунт, проверке подписи и лицензии сервисы Apple могут обращаться к сети. Для полностью локального сравнения используй файлы на диске вне синхронизируемых папок.")
+                info("checkmark.shield", "Границы проверки", "Название, версия и Bundle ID взяты из метаданных пакета. Их недостаточно для проверки подлинности банка. Используй только собственные проверенные IPA. Установка зависит от iOS и лицензии, данные и входы приложений не переносятся.")
+            }
+        }
+    }
+    private func info(_ icon: String, _ heading: String, _ message: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon).font(.title2).foregroundColor(.accentSea).frame(width: 28)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(heading).font(.headline)
+                Text(message).lineSpacing(2).fixedSize(horizontal: false, vertical: true).foregroundColor(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).surface()
+    }
+}

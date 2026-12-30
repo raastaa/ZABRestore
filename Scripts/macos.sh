@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+umask 022
+cd "$(dirname "$0")/.."
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "Для этой сборки нужен Mac." >&2
+  exit 1
+fi
+if ! xcode-select -p >/dev/null 2>&1; then
+  echo "Установи инструменты Apple командой xcode-select --install и повтори сборку." >&2
+  exit 1
+fi
+version="$(cat VERSION)"
+[[ "$version" = "$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" ]]
+python3 Scripts/audit.py
+out="$(mktemp -d -t zab-restore)"
+trap 'rm -rf "$out"' EXIT
+export MACOSX_DEPLOYMENT_TARGET=13.0
+echo "Проверяю импорт, сравнение, обработку IPA и очередь…"
+xcrun --sdk macosx swiftc -swift-version 5 Sources/{Inventory,Configurator,PackageInspector,Transfer}.swift Tests/*.swift -o "$out/check"
+"$out/check"
+echo "Собираю приложение…"
+app="$out/ZAB Restore.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp Resources/Info.plist "$app/Contents/Info.plist"
+xcrun --sdk macosx swift Scripts/Icon.swift "$out/AppIcon.iconset"
+iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$out/AppIcon.iconset"
+for arch in arm64 x86_64; do
+  xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx13.0" -O -whole-module-optimization \
+    -parse-as-library Sources/*.swift -o "$out/$arch"
+done
+xcrun lipo -create "$out/arm64" "$out/x86_64" -output "$app/Contents/MacOS/ZABRestore"
+xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/ZABRestore"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - --options runtime --timestamp=none "$app"
+codesign --verify --strict --verbose=2 "$app"
+mkdir -p build
+if [[ -L build || -L "build/ZAB Restore.app" ]]; then echo "Папка сборки не должна быть ссылкой." >&2; exit 1; fi
+if [[ -e "build/ZAB Restore.app" ]]; then
+  [[ -f "build/ZAB Restore.app/Contents/Info.plist" ]] || exit 1
+  [[ "$(plutil -extract CFBundleIdentifier raw 'build/ZAB Restore.app/Contents/Info.plist')" == io.github.raastaa.ZABRestore ]] || exit 1
+  mv 'build/ZAB Restore.app' "$out/previous.app"
+fi
+ditto "$app" "build/ZAB Restore.app"
+codesign --verify --strict "build/ZAB Restore.app"
+archive="ZABRestore-$version-macOS.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$archive"
+mv -f "$out/$archive" build/
+(cd build && shasum -a 256 "$archive" > "$archive.sha256")
+echo "Готово — build/ZAB Restore.app"

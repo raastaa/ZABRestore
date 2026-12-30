@@ -1,0 +1,6 @@
+[
+  {"name":"Маршруты","bundleID":"example.demo.routes","version":"2.3"},
+  {"name":"Мои заметки","bundleID":"example.demo.notes","version":"1.2.1"},
+  {"name":"Домашний архив","bundleID":"example.demo.archive","version":"5.0"},
+  {"name":"Таймер","bundleID":"example.demo.timer","version":"1.4"}
+]

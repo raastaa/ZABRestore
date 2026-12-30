@@ -1,0 +1,71 @@
+import Foundation
+
+func runTransferChecks() throws {
+    enum Failure: Error { case unexpected(String) }
+    func require(_ ok: Bool, _ message: String) throws {
+        if !ok { throw Failure.unexpected(message) }
+    }
+    func reject(_ message: String, _ body: () throws -> Void) throws {
+        do { try body() } catch { return }
+        throw Failure.unexpected(message)
+    }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+    defer { try? FileManager.default.removeItem(at: file) }
+    // Fixtures in this suite only model files already inspected. No USB access.
+    try Data("abc".utf8).write(to: file)
+    let hash = try PackageInspector.digest(file)
+    try require(hash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "Digest")
+    let phone = Phone(id: "0xABC", name: "Test", model: "iPhone")
+    let item = LocalPackage(url: file, name: "Demo", bundleID: "org.demo.app", version: "1",
+                            minimumOS: nil, sha256: hash, bytes: 3)
+    let sameTitle = AppEntry(name: "Demo", bundleID: "org.demo.other", version: "3")
+    let desired = AppEntry(name: "Исходное", bundleID: "org.demo.App", version: "1")
+    let target = Snapshot(title: "Test", apps: [sameTitle], phone: phone)
+    let source = Snapshot(title: "Test", apps: [sameTitle, desired], phone: nil)
+    let diff = Difference(old: source, new: target, packages: [item])
+    try require(diff.missing.first?.packages == [item] && diff.common == 1, "Bundle identifier matching")
+    try require(Difference.search("исход", desired.name, desired.bundleID), "Russian search")
+    let batch = try Batch(source: source, target: target, packages: [item])
+    try require(batch.destination == phone, "Destination")
+    try reject("Same device") { _ = try Batch(source: target, target: target, packages: [item]) }
+    try reject("File instead of phone") { _ = try Batch(source: nil, target: source, packages: [item]) }
+    try reject("Ambiguous package") { _ = try Batch(source: source, target: target, packages: [item, item]) }
+    try reject("Empty queue") { _ = try Batch(source: nil, target: target, packages: []) }
+    try reject("Existing app") {
+        let exists = Snapshot(title: "Test", apps: [desired], phone: phone)
+        _ = try Batch(source: nil, target: exists, packages: [item])
+    }
+    var staged: URL?
+    var live: [AppEntry] = []
+    let outcome = try Transfer.install(item, destination: phone, list: { _ in live }) { url, chosen in
+        try require(chosen == phone && url != file, "Staging")
+        staged = url
+        live.append(desired)
+    }
+    try require(outcome == .installed, "Verify new app")
+    guard let staged else { throw Failure.unexpected("No copy made") }
+    try require(!FileManager.default.fileExists(atPath: staged.path), "Remove temporary copy")
+    var writes = 0
+    let skip = try Transfer.install(item, destination: phone, list: { _ in live }, send: { _, _ in writes += 1 })
+    try require(skip == .present && writes == 0, "No overwrite")
+    let stale = try Transfer.install(item, destination: phone, list: { _ in [] }, send: { _, _ in })
+    try require(stale == .notConfirmed, "Success must not be inferred from exit code")
+    try reject("Inventory unavailable") {
+        _ = try Transfer.install(item, destination: phone, list: { _ in throw Failure.unexpected("Device lost") },
+                                 send: { _, _ in writes += 1 })
+    }
+    let archive = try Archive.save([item], into: FileManager.default.temporaryDirectory)
+    defer { try? FileManager.default.removeItem(at: archive) }
+    let copies = try Inventory.read(archive.appendingPathComponent("apps.json"))
+    let sums = try String(contentsOf: archive.appendingPathComponent("SHA256SUMS"), encoding: .utf8)
+    let copyHash = try PackageInspector.digest(archive.appendingPathComponent("01-org.demo.app.ipa"))
+    try require(copies.map { $0.bundleID } == ["org.demo.app"] && sums.hasPrefix(hash) && hash == copyHash, "Private export")
+    try Data("xyz".utf8).write(to: file)
+    try reject("Changed after selection") {
+        _ = try Transfer.install(item, destination: phone, list: { _ in [] }, send: { _, _ in writes += 1 })
+    }
+    try require(writes == 0, "Failed check must prevent installation")
+    let old = try Inventory.read(URL(fileURLWithPath: "Samples/old.json"))
+    let new = try Inventory.read(URL(fileURLWithPath: "Samples/new.json"))
+    try require(old.count == 4 && new.count == 2, "Demo lists")
+}
