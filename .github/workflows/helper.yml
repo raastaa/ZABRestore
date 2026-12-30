@@ -22,10 +22,6 @@ jobs:
         working-directory: PurchaseHelper
         run: |
           set -euo pipefail
-          go mod tidy
+          go mod tidy -diff
           go mod verify
-          echo LOCK_BEGIN
-          gofmt -w main.go receipt.go
-          tar czf - go.mod go.sum main.go receipt.go | base64 -w 100
-          echo LOCK_END
-          go test -v -race ./...
+          go test -mod=readonly -v -race ./...
